@@ -10,6 +10,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.net.VpnService;
+import android.net.Uri;
 import android.os.*;
 import android.text.InputType;
 import android.view.*;
@@ -24,7 +25,7 @@ import java.util.*;
 import static app.quietdns.Graphics.*;
 
 public final class MainActivity extends Activity {
-    private enum Page { HOME, RULES, ACTIVITY, ALLOW, BLOCK }
+    private enum Page { HOME, RULES, ACTIVITY, ALLOW, BLOCK, CONNECTION }
     private static final int MATCH = -1, WRAP = -2;
     private static final int VPN_REQUEST = 20, NOTIFICATION_REQUEST = 21;
     private QuietApp app;
@@ -36,6 +37,8 @@ public final class MainActivity extends Activity {
     private ActivityLog.Entry recentHead;
     private Rules.Filter shownFilter;
     private QuietApp.State shownState;
+    private ConnectionMode shownMode;
+    private int shownProgress;
     private String shownError, shownUpdate;
     private boolean shownUpdating;
     private final Runnable observer = this::update;
@@ -99,6 +102,7 @@ public final class MainActivity extends Activity {
         body.removeAllViews(); nav.removeAllViews();
         blockedCount = requestCount = null; recentHead = null;
         shownState = app.state; shownFilter = app.rules.filter; shownError = app.error;
+        shownMode = app.mode; shownProgress = app.torProgress;
         shownUpdate = app.rules.updateMessage; shownUpdating = app.rules.updating;
         switch (page) {
             case HOME: home(); break;
@@ -106,6 +110,7 @@ public final class MainActivity extends Activity {
             case ACTIVITY: activity(); break;
             case ALLOW: personal(true); break;
             case BLOCK: personal(false); break;
+            case CONNECTION: connection(); break;
         }
         tab(Page.HOME, "home", "Home");
         tab(Page.RULES, "rules", "Rules");
@@ -114,7 +119,8 @@ public final class MainActivity extends Activity {
     }
 
     private void update() {
-        if (shownState != app.state || shownFilter != app.rules.filter || !Objects.equals(shownError, app.error)
+        if (shownState != app.state || shownMode != app.mode || shownProgress != app.torProgress
+                || shownFilter != app.rules.filter || !Objects.equals(shownError, app.error)
                 || (page == Page.RULES && (shownUpdating != app.rules.updating
                 || !Objects.equals(shownUpdate, app.rules.updateMessage)))) {
             render(true); return;
@@ -133,7 +139,8 @@ public final class MainActivity extends Activity {
     }
 
     private void tab(Page dest, String glyph, String label) {
-        boolean selected = page == dest || (dest == Page.RULES && (page == Page.ALLOW || page == Page.BLOCK));
+        boolean selected = page == dest || (dest == Page.HOME && page == Page.CONNECTION)
+                || (dest == Page.RULES && (page == Page.ALLOW || page == Page.BLOCK));
         LinearLayout item = col(); item.setGravity(Gravity.CENTER); pad(item, 0, 4, 0, 3);
         Icon i = icon(glyph, selected ? FOREST : MUTED, 22);
         if (selected) i.setBackground(shape(TINT, 16, 0));
@@ -153,22 +160,29 @@ public final class MainActivity extends Activity {
         LinearLayout copy = col(); pad(copy, 23, 23, 10, 17);
         TextView kind = txt("DEVICE PROTECTION", 10, 750, 0xffc3d9c4); kind.setLetterSpacing(.14f);
         copy.addView(kind);
-        TextView status = txt(on ? "Active" : starting ? "Starting…" : "Paused", 42, 650, 0xfff5f9eb);
+        String statusText = on ? "Active" : starting ? "Starting…" : "Paused";
+        if (shownMode.usesTor() && (on || starting)) statusText = on ? "Tor ready" : "Tor · " + shownProgress + "%";
+        TextView status = txt(statusText, 42, 650, 0xfff5f9eb);
         status.setLetterSpacing(-.055f); gap(copy, 3); copy.addView(status);
         gap(copy, 4);
-        TextView detail = txt(on ? "Filtering ad and tracker domains across your apps."
-                : starting ? "Connecting your local DNS filter." : "Block ad and tracker domains across your apps.", 14, 450, 0xffdeeadb);
+        String summary = on ? "Filtering ad and tracker domains across your apps."
+                : starting ? "Connecting your local DNS filter." : "Block ad and tracker domains across your apps.";
+        if (shownMode.usesTor()) summary = on ? "Browse using Tor in your usual browser."
+                : starting ? "Connecting to Tor. Try a bridge if this stalls." : "Connect through Tor to reach blocked websites.";
+        TextView detail = txt(summary, 14, 450, 0xffdeeadb);
         int displayWidth = getResources().getConfiguration().screenWidthDp;
         detail.setMaxWidth(dp(Math.max(135, Math.min(270, Math.round((displayWidth - 40) * .54f)))));
         copy.addView(detail, WRAP, WRAP);
         field.addView(copy, new FrameLayout.LayoutParams(MATCH, WRAP));
         hero.addView(field, MATCH, WRAP);
         LinearLayout actionWrap = col(); pad(actionWrap, 15, 0, 15, 15);
-        LinearLayout action = action(on ? "Pause protection" : starting ? "Connecting…" : "Turn on protection",
-                on ? "pause" : "power", LIME, FOREST, this::toggle);
-        action.setEnabled(!starting); actionWrap.addView(action, MATCH, WRAP);
+        LinearLayout action = action(on ? "Pause protection" : starting ? "Cancel connection" : "Turn on protection",
+                on || starting ? "pause" : "power", LIME, FOREST, this::toggle);
+        actionWrap.addView(action, MATCH, WRAP);
         hero.addView(actionWrap); body.addView(hero, MATCH, WRAP);
         if (!shownError.isEmpty()) { gap(body, 9); body.addView(txt(shownError, 14, 550, 0xff934923)); }
+        gap(body, 12);
+        body.addView(item("network", "Connection mode", shownMode.title, () -> open(Page.CONNECTION)), MATCH, WRAP);
         gap(body, 22);
         section("Today", LocalDate.now().format(DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault())));
         stats();
@@ -180,6 +194,38 @@ public final class MainActivity extends Activity {
         latestName = txt(recentHead == null ? "No recent blocks" : recentHead.name, 16, 660, INK);
         latestTime = txt(recentHead == null ? "Blocked domains will appear here." : time(recentHead.time), 13, 450, MUTED);
         body.addView(item("clock", latestName, latestTime, () -> open(Page.ACTIVITY)));
+    }
+
+    private void connection() {
+        TextView back = txt("‹   Home", 15, 660, GREEN); back.setGravity(Gravity.CENTER_VERTICAL);
+        tap(back, PAPER, 8, 0, () -> open(Page.HOME)); body.addView(back, dp(100), dp(45));
+        title("Connection mode");
+        for (ConnectionMode option : ConnectionMode.values()) {
+            boolean selected = option == shownMode;
+            String title = selected ? option.title + " · Selected" : option.title;
+            body.addView(item(selected ? "check" : "network", title, option.description, () -> {
+                if (option != app.mode) {
+                    boolean running = app.state != QuietApp.State.OFF;
+                    app.setMode(option);
+                    if (running) {
+                        app.torProgress = 0;
+                        app.state = QuietApp.State.STARTING;
+                        startForegroundService(new Intent(this, ProtectionService.class).setAction(ProtectionService.START));
+                    }
+                }
+                open(Page.HOME);
+            }));
+            gap(body, 8);
+        }
+        gap(body, 8);
+        body.addView(txt("Tor routes TCP connections from your apps and filters DNS before sending allowed lookups to Cloudflare through Tor. UDP calls and games may stop working, and some sites decline Tor connections.", 14, 450, MUTED));
+        if (shownMode.usesTor() && shownState == QuietApp.State.ON) {
+            gap(body, 14);
+            body.addView(action("Check Tor in your browser", "network", TINT, FOREST, () -> {
+                try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://check.torproject.org/"))); }
+                catch (android.content.ActivityNotFoundException ignored) { toast("Open check.torproject.org in your browser."); }
+            }));
+        }
     }
 
     private String filterCount() {
@@ -318,11 +364,10 @@ public final class MainActivity extends Activity {
     }
 
     private void toggle() {
-        if (app.state == QuietApp.State.ON) {
+        if (app.state != QuietApp.State.OFF) {
             startService(new Intent(this, ProtectionService.class).setAction(ProtectionService.STOP));
             return;
         }
-        if (app.state == QuietApp.State.STARTING) return;
         try {
             Intent consent = VpnService.prepare(this);
             if (consent != null) startActivityForResult(consent, VPN_REQUEST);
@@ -349,16 +394,16 @@ public final class MainActivity extends Activity {
 
     private void about() {
         new AlertDialog.Builder(this).setTitle("About QuietDNS")
-                .setMessage("QuietDNS filters DNS lookups on your phone. Allowed requests use your current network’s DNS resolver. The app never reads web page contents.\n\n"
+                .setMessage("QuietDNS filters DNS lookups on your device. DNS filtering mode uses your network’s resolver. Tor modes route app TCP traffic and allowed DNS through the Tor network. Select a built-in bridge if direct Tor is blocked.\n\n"
                         + "Android allows one VPN at a time. Apps that use their own encrypted DNS can bypass filtering. Ads that share a domain with the content, including many YouTube ads, can still appear.\n\n"
                         + "If the counters stay at zero, check for a custom Private DNS provider in Android or Secure DNS in your browser. If a site stops working, tap a recent block to allow that domain.\n\n"
-                        + "Version 1.0  ·  HaGeZi Light filter")
+                        + "Version 1.1  ·  HaGeZi Light filter")
                 .setPositiveButton("Done", null).setNeutralButton("Licenses", (d, w) -> licenses()).show();
     }
 
     private void licenses() {
-        String[] titles = {"QuietDNS and HaGeZi Light · GPL v3", "DM Sans · SIL Open Font License", "DNS engine · Open source notices"};
-        String[] files = {"FILTER-LICENSE.txt", "FONT-LICENSE.txt", "ENGINE-NOTICES.txt"};
+        String[] titles = {"QuietDNS and HaGeZi Light · GPL v3", "DM Sans · SIL Open Font License", "DNS engine · Open source notices", "Tor and Lyrebird · Open source notices"};
+        String[] files = {"FILTER-LICENSE.txt", "FONT-LICENSE.txt", "ENGINE-NOTICES.txt", "TOR-NOTICES.txt"};
         new AlertDialog.Builder(this).setTitle("Open source licenses").setItems(titles, (d, which) -> {
             try (InputStream in = getAssets().open(files[which]); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
                 byte[] buf = new byte[4096]; int n;

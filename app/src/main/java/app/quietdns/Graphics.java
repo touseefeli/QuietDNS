@@ -47,6 +47,7 @@ final class Graphics {
                     }
                     break;
                 case "shield": shield(c); line(c, 8.7f, 11.5f, 11.3f, 14, 15.8f, 9.3f); break;
+                case "network": c.drawCircle(12, 12, 8.5f, p); c.drawOval(8.3f, 3.5f, 15.7f, 20.5f, p); line(c, 3.8f, 12, 20.2f, 12); break;
                 case "shield-off": shield(c); line(c, 8.5f, 11.8f, 15.5f, 11.8f); break;
                 case "home": line(c, 3, 10, 12, 3, 21, 10); line(c, 5, 9, 5, 20, 10, 20, 10, 14, 14, 14, 14, 20, 19, 20, 19, 9); break;
                 case "rules":

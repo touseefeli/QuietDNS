@@ -111,18 +111,28 @@ final class Rules {
 
     synchronized void update() {
         if (updating) return;
+        boolean useTor = app.mode.usesTor();
+        engine.Session tunnel = app.torSession;
+        if (useTor && (app.state != QuietApp.State.ON || tunnel == null)) {
+            updateMessage = "Connect to Tor before updating the filter in this mode.";
+            app.changed();
+            return;
+        }
         updating = true;
         updateMessage = "";
         app.changed();
         io.execute(() -> {
             HttpsURLConnection conn = null;
             try {
-                conn = (HttpsURLConnection) new URL(SOURCE).openConnection();
-                conn.setConnectTimeout(12000);
-                conn.setReadTimeout(18000);
-                if (conn.getResponseCode() != 200) throw new IOException("Unavailable");
                 byte[] bytes;
-                try (InputStream input = conn.getInputStream()) { bytes = readBounded(input); }
+                if (useTor) bytes = tunnel.fetchFilter(SOURCE);
+                else {
+                    conn = (HttpsURLConnection) new URL(SOURCE).openConnection();
+                    conn.setConnectTimeout(12000);
+                    conn.setReadTimeout(18000);
+                    if (conn.getResponseCode() != 200) throw new IOException("Unavailable");
+                    try (InputStream input = conn.getInputStream()) { bytes = readBounded(input); }
+                }
                 Filter next = parse(new ByteArrayInputStream(bytes));
                 Filter old = filter;
                 if (old == null || !next.version.equals(old.version)) {
@@ -137,7 +147,7 @@ final class Rules {
                     filter = next;
                     updateMessage = "Filter updated.";
                 } else updateMessage = "Your filter is up to date.";
-            } catch (IOException | RuntimeException e) {
+            } catch (Exception e) {
                 updateMessage = "Update unavailable. Check your connection and try again.";
             } finally {
                 if (conn != null) conn.disconnect();

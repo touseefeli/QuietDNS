@@ -27,7 +27,7 @@
                 <action android:name="android.net.VpnService"/>
             </intent-filter>
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="User-enabled on-device DNS filtering with VpnService"/>
+                android:value="User-enabled DNS filtering and optional TCP routing through Tor with VpnService"/>
         </service>
     </application>
 </manifest>

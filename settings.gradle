@@ -3,7 +3,20 @@ pluginManagement {
 }
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-    repositories { google(); mavenCentral() }
+    repositories {
+        google(); mavenCentral()
+        exclusiveContent {
+            forRepository {
+                ivy {
+                    name = 'TorProjectArchive'
+                    url = uri('https://archive.torproject.org/tor-package-archive/torbrowser/')
+                    patternLayout { artifact '[revision]/tor-expert-bundle-android-[artifact]-[revision].[ext]' }
+                    metadataSources { artifact() }
+                }
+            }
+            filter { includeGroup 'org.torproject.expert' }
+        }
+    }
 }
 rootProject.name = 'QuietDNS'
 include ':app'

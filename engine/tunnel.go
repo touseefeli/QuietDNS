@@ -1,5 +1,4 @@
-// Package engine serves DNS over UDP and TCP on one address inside an Android
-// VPN interface. Only traffic to the virtual DNS server is routed here.
+// Package engine serves filtered DNS and optionally routes TCP streams through Tor.
 package engine
 
 import (
@@ -20,6 +19,7 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 	"gvisor.dev/gvisor/pkg/tcpip/link/channel"
 	"gvisor.dev/gvisor/pkg/tcpip/network/ipv4"
+	"gvisor.dev/gvisor/pkg/tcpip/network/ipv6"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
@@ -36,10 +36,25 @@ type Session struct {
 	cancel   context.CancelFunc
 	once     sync.Once
 	lost     sync.Once
+	tor      *torRoute
 }
 
 // Start takes ownership of the file descriptor, including on startup errors.
 func Start(fd int, serverIP string, resolver Resolver) (*Session, error) {
+	return start(fd, serverIP, resolver, "")
+}
+
+// StartTor routes streams and allowed DNS through an app-private Tor SOCKS socket.
+// It takes ownership of fd even if the socket path is invalid or Tor is offline.
+func StartTor(fd int, serverIP string, resolver Resolver, socketPath string) (*Session, error) {
+	if socketPath == "" || socketPath[0] != '/' {
+		unix.Close(fd)
+		return nil, errors.New("Tor requires a private Unix socket")
+	}
+	return start(fd, serverIP, resolver, socketPath)
+}
+
+func start(fd int, serverIP string, resolver Resolver, socketPath string) (*Session, error) {
 	if err := unix.SetNonblock(fd, true); err != nil {
 		unix.Close(fd)
 		return nil, err
@@ -54,7 +69,7 @@ func Start(fd int, serverIP string, resolver Resolver) (*Session, error) {
 	s := &Session{
 		device: device, link: channel.New(128, 1500, ""), resolve: resolver,
 		network: stack.New(stack.Options{
-			NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol},
+			NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol},
 			TransportProtocols: []stack.TransportProtocolFactory{udp.NewProtocol, tcp.NewProtocol},
 		}),
 		ctx: ctx, cancel: cancel,
@@ -71,6 +86,12 @@ func Start(fd int, serverIP string, resolver Resolver) (*Session, error) {
 		return nil, fmt.Errorf("DNS address: %v", err)
 	}
 	s.network.AddRoute(tcpip.Route{Destination: header.IPv4EmptySubnet, NIC: 1})
+	if socketPath != "" {
+		if err := s.enableTor(socketPath); err != nil {
+			s.Close()
+			return nil, err
+		}
+	}
 	endpoint := tcpip.FullAddress{NIC: 1, Addr: addr, Port: 53}
 	var err error
 	if s.datagram, err = gonet.DialUDP(s.network, &endpoint, nil, ipv4.ProtocolNumber); err != nil {
@@ -102,11 +123,20 @@ func (s *Session) readDevice() {
 			s.failure()
 			return
 		}
-		if n == 0 || buf[0]>>4 != 4 {
+		if n == 0 {
+			continue
+		}
+		var protocol tcpip.NetworkProtocolNumber
+		switch buf[0] >> 4 {
+		case 4:
+			protocol = ipv4.ProtocolNumber
+		case 6:
+			protocol = ipv6.ProtocolNumber
+		default:
 			continue
 		}
 		pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(append([]byte(nil), buf[:n]...))})
-		s.link.InjectInbound(ipv4.ProtocolNumber, pkt)
+		s.link.InjectInbound(protocol, pkt)
 		pkt.DecRef()
 	}
 }
@@ -197,6 +227,9 @@ func (s *Session) tcpQueries(conn net.Conn) {
 func (s *Session) Close() {
 	s.once.Do(func() {
 		s.cancel()
+		if s.tor != nil {
+			s.tor.client.CloseIdleConnections()
+		}
 		s.device.Close()
 		if s.datagram != nil {
 			s.datagram.Close()

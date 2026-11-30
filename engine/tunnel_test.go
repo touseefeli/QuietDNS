@@ -16,6 +16,7 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 	"gvisor.dev/gvisor/pkg/tcpip/link/channel"
 	"gvisor.dev/gvisor/pkg/tcpip/network/ipv4"
+	"gvisor.dev/gvisor/pkg/tcpip/network/ipv6"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
@@ -40,22 +41,7 @@ func TestTunnelTransports(t *testing.T) {
 	}
 	defer server.Close()
 
-	ctx, cancel := context.WithCancel(context.Background())
-	client := &Session{ctx: ctx, cancel: cancel, resolve: new(testResolver), device: os.NewFile(uintptr(fds[1]), "test-client"),
-		link: channel.New(32, 1500, ""), network: stack.New(stack.Options{
-			NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol},
-			TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol},
-		})}
-	defer client.Close()
-	if err := client.network.CreateNIC(1, client.link); err != nil {
-		t.Fatal(err)
-	}
-	if err := client.network.AddProtocolAddress(1, tcpip.ProtocolAddress{Protocol: ipv4.ProtocolNumber, AddressWithPrefix: tcpip.AddrFrom4([4]byte{192, 0, 2, 1}).WithPrefix()}, stack.AddressProperties{}); err != nil {
-		t.Fatal(err)
-	}
-	client.network.AddRoute(tcpip.Route{Destination: header.IPv4EmptySubnet, NIC: 1})
-	go client.readDevice()
-	go client.writeDevice()
+	client := packetClient(t, fds[1])
 	serverAddr := tcpip.FullAddress{NIC: 1, Addr: tcpip.AddrFrom4([4]byte{192, 0, 2, 53}), Port: 53}
 	for _, transport := range []string{"udp", "tcp"} {
 		t.Run(transport, func(t *testing.T) {
@@ -113,4 +99,30 @@ func TestTunnelTransports(t *testing.T) {
 			}
 		})
 	}
+}
+
+func packetClient(t *testing.T, fd int) *Session {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	client := &Session{ctx: ctx, cancel: cancel, resolve: new(testResolver), device: os.NewFile(uintptr(fd), "test-client"),
+		link: channel.New(32, 1500, ""), network: stack.New(stack.Options{
+			NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol},
+			TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol},
+		})}
+	t.Cleanup(client.Close)
+	if err := client.network.CreateNIC(1, client.link); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.network.AddProtocolAddress(1, tcpip.ProtocolAddress{Protocol: ipv4.ProtocolNumber, AddressWithPrefix: tcpip.AddrFrom4([4]byte{192, 0, 2, 1}).WithPrefix()}, stack.AddressProperties{}); err != nil {
+		t.Fatal(err)
+	}
+	client.network.AddRoute(tcpip.Route{Destination: header.IPv4EmptySubnet, NIC: 1})
+	client6 := tcpip.AddrFromSlice(net.ParseIP("fd42:7175:6965::1").To16())
+	if err := client.network.AddProtocolAddress(1, tcpip.ProtocolAddress{Protocol: ipv6.ProtocolNumber, AddressWithPrefix: client6.WithPrefix()}, stack.AddressProperties{}); err != nil {
+		t.Fatal(err)
+	}
+	client.network.AddRoute(tcpip.Route{Destination: header.IPv6EmptySubnet, NIC: 1})
+	go client.readDevice()
+	go client.writeDevice()
+	return client
 }

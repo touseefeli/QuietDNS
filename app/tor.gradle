@@ -1,0 +1,51 @@
+// Verified Android executables and built-in bridges from the Tor Project's release.
+import java.security.MessageDigest
+
+def torVersion = '16.0.3'
+def bundles = [
+    'aarch64': ['arm64-v8a', '9d052898c39e8aeaa2035df4db205ef7f6afadfd26e606ca42107d1f1f08f5a5'],
+    'x86_64' : ['x86_64',   '4a0725397295facb1dca506a89b6c6583a2246300134764850ffd9c1e06e31c1']
+]
+def torArchives = configurations.create('torArchives') {
+    canBeConsumed = false
+    transitive = false
+}
+bundles.keySet().each { arch -> dependencies.add('torArchives', "org.torproject.expert:${arch}:${torVersion}@tar.gz") }
+def generated = layout.buildDirectory.dir('generated/torRuntime')
+android.sourceSets.main.jniLibs.srcDir(generated.map { it.dir('jni') })
+android.sourceSets.main.assets.srcDir(generated.map { it.dir('assets') })
+
+def prepare = tasks.register('prepareTorRuntime') {
+    inputs.files(torArchives)
+    inputs.property('bundleChecksums', bundles.toString())
+    outputs.dir(generated)
+    doLast {
+        def out = generated.get().asFile
+        torArchives.resolvedConfiguration.resolvedArtifacts.each { artifact ->
+            def (abi, expected) = bundles[artifact.name]
+            def hash = MessageDigest.getInstance('SHA-256')
+            artifact.file.withInputStream { input ->
+                byte[] buf = new byte[65536]
+                for (int n = input.read(buf); n != -1; n = input.read(buf)) hash.update(buf, 0, n)
+            }
+            if (hash.digest().encodeHex().toString() != expected) throw new GradleException("Unexpected Tor Project archive for $abi")
+            def archive = tarTree(resources.gzip(artifact.file))
+            copy {
+                from archive
+                include 'tor/libTor.so', 'tor/pluggable_transports/lyrebird'
+                eachFile { it.path = it.name == 'lyrebird' ? 'liblyrebird.so' : 'libTor.so' }
+                includeEmptyDirs = false
+                into new File(out, "jni/$abi")
+            }
+            if (artifact.name == 'x86_64') {
+                def assets = new File(out, 'assets')
+                assets.mkdirs()
+                def bridges = archive.matching { include 'tor/pluggable_transports/pt_config.json' }.singleFile
+                new File(assets, 'tor-bridges.json').bytes = bridges.bytes
+                def notices = archive.matching { include 'docs/*.txt' }.files.sort { it.name }
+                new File(assets, 'TOR-NOTICES.txt').setText(notices.collect { it.name + '\n\n' + it.getText('UTF-8') }.join('\n\n'), 'UTF-8')
+            }
+        }
+    }
+}
+tasks.named('preBuild').configure { dependsOn prepare }
